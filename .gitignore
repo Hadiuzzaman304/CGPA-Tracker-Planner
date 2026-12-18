@@ -1,0 +1,21 @@
+*.iml
+.gradle
+.kotlin/
+/local.properties
+/keystore.properties
+/firebase.properties
+google-services.json
+*.jks
+*.keystore
+*.apk
+*.idsig
+/.idea/
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+/semester results/
+/backups/
+/database.rules.json
