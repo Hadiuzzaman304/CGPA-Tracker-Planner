@@ -1,5 +1,8 @@
 package com.cgpatracker.app.ui.screens
 
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -21,6 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.School
@@ -41,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,12 +53,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import com.cgpatracker.app.R
+import com.cgpatracker.app.data.TranscriptPdfGenerator
 import com.cgpatracker.app.domain.model.Course
 import com.cgpatracker.app.domain.model.ProgressCourse
 import com.cgpatracker.app.domain.model.ProgressSemester
@@ -62,7 +70,11 @@ import com.cgpatracker.app.domain.model.ThemeMode
 import com.cgpatracker.app.ui.MainUiState
 import com.cgpatracker.app.ui.components.AccountProfileDialog
 import com.cgpatracker.app.ui.components.DeveloperInfoDialog
+import com.cgpatracker.app.ui.components.ExportTranscriptPdfDialog
 import com.cgpatracker.app.ui.theme.LocalIsDarkTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,8 +110,43 @@ fun MainDashboardScreen(
     var editingProgressSemesterId by remember { mutableStateOf<String?>(null) }
     var showProfileDialog by remember { mutableStateOf(false) }
     var showDeveloperDialog by remember { mutableStateOf(false) }
+    var showExportPdfDialog by remember { mutableStateOf(false) }
+    var isExportingPdf by remember { mutableStateOf(false) }
 
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val pdfDownloadLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        val snapshot = uiState.defaultSnapshot
+        if (uri == null || snapshot == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            isExportingPdf = true
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        TranscriptPdfGenerator.writeTranscriptPdf(
+                            context = context,
+                            user = user,
+                            snapshot = snapshot,
+                            outputStream = out
+                        )
+                    } ?: error("Could not open output destination.")
+                }
+            }
+            isExportingPdf = false
+            showExportPdfDialog = false
+            snackbarHostState.showSnackbar(
+                if (result.isSuccess) {
+                    "Default transcript PDF saved."
+                } else {
+                    "Failed to save PDF: ${result.exceptionOrNull()?.localizedMessage ?: "Unknown error"}"
+                }
+            )
+        }
+    }
     LaunchedEffect(uiState.statusMessage) {
         val msg = uiState.statusMessage
         if (msg != null) {
@@ -181,6 +228,12 @@ fun MainDashboardScreen(
                         }
                     },
                     actions = {
+                        IconButton(onClick = { showExportPdfDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = "Download & Share Default Transcript PDF"
+                            )
+                        }
                         IconButton(onClick = { showDeveloperDialog = true }) {
                             Icon(
                                 imageVector = Icons.Rounded.Code,
@@ -283,6 +336,62 @@ fun MainDashboardScreen(
                 onClearUpdateFeedback()
                 showDeveloperDialog = false
             }
+        )
+    }
+
+    if (showExportPdfDialog) {
+        ExportTranscriptPdfDialog(
+            user = user,
+            defaultSnapshot = uiState.defaultSnapshot,
+            isExporting = isExportingPdf,
+            onDownloadPdf = {
+                pdfDownloadLauncher.launch(TranscriptPdfGenerator.buildPdfFileName(user))
+            },
+            onSharePdf = {
+                val snapshot = uiState.defaultSnapshot ?: return@ExportTranscriptPdfDialog
+                coroutineScope.launch {
+                    isExportingPdf = true
+                    val fileResult = withContext(Dispatchers.IO) {
+                        runCatching {
+                            TranscriptPdfGenerator.createCachedTranscriptPdf(
+                                context = context,
+                                user = user,
+                                snapshot = snapshot
+                            )
+                        }
+                    }
+                    isExportingPdf = false
+                    fileResult.onSuccess { pdfFile ->
+                        showExportPdfDialog = false
+                        val shareUri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            pdfFile
+                        )
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/pdf"
+                            putExtra(Intent.EXTRA_STREAM, shareUri)
+                            putExtra(
+                                Intent.EXTRA_SUBJECT,
+                                "${user.userName.ifBlank { "Student" }} - Default CGPA Transcript"
+                            )
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching {
+                            context.startActivity(
+                                Intent.createChooser(shareIntent, "Share Default Transcript PDF")
+                            )
+                        }.onFailure {
+                            snackbarHostState.showSnackbar("No app available to share PDF.")
+                        }
+                    }.onFailure { err ->
+                        snackbarHostState.showSnackbar(
+                            "Could not prepare PDF: ${err.localizedMessage ?: "Unknown error"}"
+                        )
+                    }
+                }
+            },
+            onDismiss = { showExportPdfDialog = false }
         )
     }
 }

@@ -17,6 +17,7 @@ A lightweight, modern Android app built with **Kotlin**, **Jetpack Compose**, an
 - **Quick Actions**:
   - **Add / Import Semester**: Add multiple courses in one form with UGC grading scale selection and mark range reference, or import single/multiple semesters via **JSON** (text paste or `.json` file picker) with a built-in **Copy AI Prompt** helper.
   - **Save Default & Restore Default**: Store a baseline semester record and revert edits whenever needed.
+- **Default Transcript PDF Export**: Download or share your saved default CGPA transcript as a formatted multi-page PDF directly from the header bar.
 - **Expandable Semester Cards**: View SGPA, course codes, titles, credits, letter grades, and grade points, with whole-semester editing and delete actions.
 
 ### 3. Semester Progress Tracker
@@ -29,7 +30,7 @@ A lightweight, modern Android app built with **Kotlin**, **Jetpack Compose**, an
 
 ### 5. Personalization & In-App Updates
 - **Themes**: Supports **Light Mode**, **Dark Mode**, and **Follow System Settings**.
-- **Update Check**: Automatically checks GitHub Releases on startup when online, and provides a manual **Check for Updates** button inside **Developer Info**.
+- **In-App Updates**: Checks GitHub Releases once per day silently in the background (plus manual **Check for Updates** in **Developer Info**), downloads the APK directly inside the app, and prompts with an **Install Update** button when ready.
 
 ---
 

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.cgpatracker.app.domain.model.AcademicData
@@ -34,6 +35,8 @@ interface PreferencesStorage {
     suspend fun saveLocalAccount(studentIdKey: String, record: LocalAccountRecord)
     suspend fun getAcademicData(uid: String): AcademicData
     suspend fun saveAcademicData(uid: String, data: AcademicData)
+    suspend fun getLastUpdateCheckMillis(): Long
+    suspend fun setLastUpdateCheckMillis(timestampMillis: Long)
 }
 
 class LocalPreferencesStore(private val context: Context) : PreferencesStorage {
@@ -47,6 +50,7 @@ class LocalPreferencesStore(private val context: Context) : PreferencesStorage {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACTIVE_USER = stringPreferencesKey("active_user")
         val LOCAL_ACCOUNTS = stringPreferencesKey("local_accounts")
+        val LAST_UPDATE_CHECK_MILLIS = longPreferencesKey("last_update_check_millis")
         fun academicDataKey(uid: String) = stringPreferencesKey("academic_data_$uid")
     }
 
@@ -99,6 +103,16 @@ class LocalPreferencesStore(private val context: Context) : PreferencesStorage {
     override suspend fun saveAcademicData(uid: String, data: AcademicData) {
         context.dataStore.edit { prefs ->
             prefs[Keys.academicDataKey(uid)] = json.encodeToString(data)
+        }
+    }
+
+    override suspend fun getLastUpdateCheckMillis(): Long {
+        return context.dataStore.data.first()[Keys.LAST_UPDATE_CHECK_MILLIS] ?: 0L
+    }
+
+    override suspend fun setLastUpdateCheckMillis(timestampMillis: Long) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LAST_UPDATE_CHECK_MILLIS] = timestampMillis
         }
     }
 }

@@ -108,6 +108,11 @@ class MainActivity : ComponentActivity() {
                 uiState.availableUpdate?.let { updateInfo ->
                     UpdateAvailableDialog(
                         updateInfo = updateInfo,
+                        isDownloading = uiState.isDownloadingUpdate,
+                        downloadProgress = uiState.updateDownloadProgress,
+                        downloadedApkPath = uiState.downloadedUpdateApkPath,
+                        downloadError = uiState.updateDownloadError,
+                        onDownloadUpdate = viewModel::startInAppUpdateDownload,
                         onDismiss = viewModel::dismissAvailableUpdate
                     )
                 }

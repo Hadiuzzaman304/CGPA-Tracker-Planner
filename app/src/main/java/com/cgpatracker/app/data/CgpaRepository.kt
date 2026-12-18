@@ -364,6 +364,34 @@ class CgpaRepository(
         localStore.setThemeMode(mode)
     }
 
+    suspend fun restoreSessionFast(): UserProfile? {
+        val authUid = remoteBackend.currentAuthUid()
+        if (authUid == null) {
+            localStore.setActiveUser(null)
+            return null
+        }
+        return localStore.getActiveUser()
+    }
+
+    suspend fun hasRemoteAuthSession(): Boolean = remoteBackend.currentAuthUid() != null
+
+    suspend fun loadLocalAcademicData(uid: String): AcademicData = localStore.getAcademicData(uid)
+
+    suspend fun refreshSessionFromRemote(cachedUser: UserProfile): Pair<UserProfile, AcademicData>? {
+        remoteBackend.currentAuthUid() ?: return null
+        val remote = runCatching { remoteBackend.getStudent(cachedUser.uid) }.getOrNull() ?: return null
+        val refreshedUser = remote.profile.copy(
+            uid = cachedUser.uid,
+            universityName = remote.profile.universityName.ifBlank { cachedUser.universityName },
+            userName = remote.profile.userName.ifBlank { cachedUser.userName },
+            studentId = remote.profile.studentId.ifBlank { cachedUser.studentId },
+            email = remote.profile.email.ifBlank { cachedUser.email }
+        )
+        localStore.setActiveUser(refreshedUser)
+        val mergedData = mergeRemoteAcademicWithLocal(cachedUser.uid, remote.academicJson)
+        return refreshedUser to mergedData
+    }
+
     suspend fun restoreSession(): UserProfile? {
         val authUid = remoteBackend.currentAuthUid()
         if (authUid == null) {
@@ -579,18 +607,23 @@ class CgpaRepository(
         val remote = runCatching { remoteBackend.getStudent(uid) }.getOrNull()
             ?: return local
 
-        if (remote.academicJson.isBlank()) return local
+        return mergeRemoteAcademicWithLocal(uid, remote.academicJson, preloadedLocal = local)
+    }
+
+    private suspend fun mergeRemoteAcademicWithLocal(
+        uid: String,
+        remoteAcademicJson: String?,
+        preloadedLocal: AcademicData? = null
+    ): AcademicData {
+        val local = preloadedLocal ?: localStore.getAcademicData(uid)
+        if (remoteAcademicJson.isNullOrBlank()) return local
 
         val remoteData = runCatching {
-            json.decodeFromString<AcademicData>(remote.academicJson)
+            json.decodeFromString<AcademicData>(remoteAcademicJson)
         }.getOrNull() ?: return local
 
-        val remoteHasContent = remoteData.semesters.isNotEmpty() ||
-            remoteData.defaultSnapshot != null ||
-            remoteData.progressSemesters.isNotEmpty()
-        val localHasContent = local.semesters.isNotEmpty() ||
-            local.defaultSnapshot != null ||
-            local.progressSemesters.isNotEmpty()
+        val remoteHasContent = hasAcademicContent(remoteData)
+        val localHasContent = hasAcademicContent(local)
 
         return if (remoteHasContent || !localHasContent) {
             localStore.saveAcademicData(uid, remoteData)
@@ -598,6 +631,23 @@ class CgpaRepository(
         } else {
             local
         }
+    }
+
+    private fun hasAcademicContent(data: AcademicData): Boolean {
+        return data.semesters.isNotEmpty() ||
+            data.defaultSnapshot != null ||
+            data.progressSemesters.isNotEmpty() ||
+            data.goalPlannerState != null
+    }
+
+    suspend fun saveAcademicDataLocalOnly(uid: String, data: AcademicData) {
+        localStore.saveAcademicData(uid, data)
+    }
+
+    suspend fun getLastUpdateCheckMillis(): Long = localStore.getLastUpdateCheckMillis()
+
+    suspend fun setLastUpdateCheckMillis(timestampMillis: Long) {
+        localStore.setLastUpdateCheckMillis(timestampMillis)
     }
 
     suspend fun saveAcademicData(uid: String, data: AcademicData): Boolean {
@@ -608,19 +658,6 @@ class CgpaRepository(
     }
 
     private suspend fun syncRemoteAcademicToLocal(uid: String, remoteAcademicJson: String?) {
-        if (remoteAcademicJson.isNullOrBlank()) return
-        val remoteData = runCatching {
-            json.decodeFromString<AcademicData>(remoteAcademicJson)
-        }.getOrNull() ?: return
-        val localData = localStore.getAcademicData(uid)
-        val remoteHasContent = remoteData.semesters.isNotEmpty() ||
-            remoteData.defaultSnapshot != null ||
-            remoteData.progressSemesters.isNotEmpty()
-        val localHasContent = localData.semesters.isNotEmpty() ||
-            localData.defaultSnapshot != null ||
-            localData.progressSemesters.isNotEmpty()
-        if (remoteHasContent || !localHasContent) {
-            localStore.saveAcademicData(uid, remoteData)
-        }
+        mergeRemoteAcademicWithLocal(uid, remoteAcademicJson)
     }
 }

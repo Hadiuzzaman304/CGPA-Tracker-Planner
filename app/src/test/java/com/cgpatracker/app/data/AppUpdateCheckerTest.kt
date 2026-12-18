@@ -64,4 +64,22 @@ class AppUpdateCheckerTest {
         val result = AppUpdateChecker.parseReleaseResponse(payload, currentVersion = "1.0.1")
         assertEquals(UpdateCheckResult.UpToDate("1.0.1"), result)
     }
+
+    @Test
+    fun `isDailyUpdateCheckDue enforces 24 hour cooldown`() {
+        val now = 1_700_000_000_000L
+        val twelveHoursAgo = now - (12L * 60L * 60L * 1000L)
+        val oneDayAgo = now - AppUpdateChecker.DAILY_CHECK_INTERVAL_MS
+
+        assertTrue(AppUpdateChecker.isDailyUpdateCheckDue(0L, now))
+        assertFalse(AppUpdateChecker.isDailyUpdateCheckDue(twelveHoursAgo, now))
+        assertTrue(AppUpdateChecker.isDailyUpdateCheckDue(oneDayAgo, now))
+    }
+
+    @Test
+    fun `buildUpdateFileName sanitizes release tags safely`() {
+        assertEquals("CGPA-Tracker-Planner-v1.0.2.apk", AppUpdateChecker.buildUpdateFileName("v1.0.2"))
+        assertEquals("CGPA-Tracker-Planner-v1.0_beta.apk", AppUpdateChecker.buildUpdateFileName("v1.0/beta"))
+        assertEquals("CGPA-Tracker-Planner-latest.apk", AppUpdateChecker.buildUpdateFileName("   "))
+    }
 }

@@ -125,10 +125,19 @@ data class ProgressSemester(
 )
 
 @Serializable
+data class GoalPlannerState(
+    val targetCgpaInput: String = "3.70",
+    val remainingSemestersInput: String = "2",
+    val remainingCreditsInput: String = "27",
+    val customSelectedRetakeIds: List<String>? = null
+)
+
+@Serializable
 data class AcademicData(
     val semesters: List<Semester> = emptyList(),
     val defaultSnapshot: DefaultSnapshot? = null,
-    val progressSemesters: List<ProgressSemester> = emptyList()
+    val progressSemesters: List<ProgressSemester> = emptyList(),
+    val goalPlannerState: GoalPlannerState? = null
 )
 
 @Serializable

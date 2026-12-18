@@ -1,5 +1,7 @@
 package com.cgpatracker.app.ui.components
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -24,12 +26,17 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.SettingsBrightness
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -41,6 +48,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
@@ -59,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -67,9 +76,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.cgpatracker.app.R
+import com.cgpatracker.app.data.AppUpdateChecker
 import com.cgpatracker.app.data.AppUpdateInfo
 import com.cgpatracker.app.domain.logic.CgpaCalculator
 import com.cgpatracker.app.domain.model.Course
+import com.cgpatracker.app.domain.model.DefaultSnapshot
 import com.cgpatracker.app.domain.model.ThemeMode
 import com.cgpatracker.app.domain.model.UgcGradingScale
 import com.cgpatracker.app.domain.model.UserProfile
@@ -86,6 +97,7 @@ import com.cgpatracker.app.ui.theme.EmeraldSuccessContainerLight
 import com.cgpatracker.app.ui.theme.EmeraldSuccessDark
 import com.cgpatracker.app.ui.theme.EmeraldSuccessLight
 import com.cgpatracker.app.ui.theme.LocalIsDarkTheme
+import java.io.File
 import java.util.UUID
 
 @Composable
@@ -528,16 +540,50 @@ fun DeveloperInfoDialog(
 @Composable
 fun UpdateAvailableDialog(
     updateInfo: AppUpdateInfo,
+    isDownloading: Boolean,
+    downloadProgress: Int?,
+    downloadedApkPath: String?,
+    downloadError: String?,
+    onDownloadUpdate: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val uriHandler = LocalUriHandler.current
-    val downloadTarget = updateInfo.apkDownloadUrl ?: updateInfo.releasePageUrl
+    val context = LocalContext.current
+    var pendingInstallAfterPermission by remember { mutableStateOf(false) }
+    var installError by remember { mutableStateOf<String?>(null) }
+
+    fun launchInstall(apkPath: String) {
+        val apkFile = File(apkPath)
+        if (!apkFile.exists()) {
+            installError = "Downloaded file was removed. Please download again."
+            return
+        }
+        runCatching {
+            context.startActivity(AppUpdateChecker.buildInstallApkIntent(context, apkFile))
+        }.onFailure {
+            installError = "Unable to open Android package installer."
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        val apkPath = downloadedApkPath
+        if (pendingInstallAfterPermission && apkPath != null) {
+            pendingInstallAfterPermission = false
+            if (AppUpdateChecker.canRequestPackageInstalls(context)) {
+                launchInstall(apkPath)
+            } else {
+                installError = "Enable \"Allow from this source\" to install the update."
+            }
+        }
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isDownloading) onDismiss() },
         icon = {
             Icon(
-                imageVector = Icons.Rounded.SystemUpdate,
+                imageVector = if (downloadedApkPath != null) Icons.Rounded.InstallMobile else Icons.Rounded.SystemUpdate,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(30.dp)
@@ -545,7 +591,7 @@ fun UpdateAvailableDialog(
         },
         title = {
             Text(
-                text = "Update Available",
+                text = if (downloadedApkPath != null) "Ready to Install" else "Update Available",
                 fontWeight = FontWeight.Bold
             )
         },
@@ -582,21 +628,130 @@ fun UpdateAvailableDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                if (isDownloading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (downloadProgress != null) {
+                            LinearProgressIndicator(
+                                progress = { (downloadProgress / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        Text(
+                            text = if (downloadProgress != null) {
+                                "Downloading update... $downloadProgress%"
+                            } else {
+                                "Downloading update..."
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                } else if (downloadedApkPath != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Download complete. Tap Install Update to finish.",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+
+                val activeError = installError ?: downloadError
+                if (!activeError.isNullOrBlank()) {
+                    Text(
+                        text = activeError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    runCatching { uriHandler.openUri(downloadTarget) }
-                    onDismiss()
+            when {
+                downloadedApkPath != null -> {
+                    Button(
+                        onClick = {
+                            installError = null
+                            if (AppUpdateChecker.canRequestPackageInstalls(context)) {
+                                launchInstall(downloadedApkPath)
+                            } else {
+                                pendingInstallAfterPermission = true
+                                runCatching {
+                                    permissionLauncher.launch(
+                                        AppUpdateChecker.buildUnknownSourcesSettingsIntent(context)
+                                    )
+                                }.onFailure {
+                                    pendingInstallAfterPermission = false
+                                    installError = "Unable to open install permission settings."
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.InstallMobile,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Install Update")
+                    }
                 }
-            ) {
-                Text(if (updateInfo.apkDownloadUrl != null) "Download APK" else "Open Release")
+                isDownloading -> {
+                    Button(onClick = {}, enabled = false) {
+                        Text("Downloading...")
+                    }
+                }
+                updateInfo.apkDownloadUrl != null -> {
+                    Button(
+                        onClick = {
+                            installError = null
+                            onDownloadUpdate()
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Download Update")
+                    }
+                }
+                else -> {
+                    Button(
+                        onClick = {
+                            runCatching { uriHandler.openUri(updateInfo.releasePageUrl) }
+                            onDismiss()
+                        }
+                    ) {
+                        Text("Open Release")
+                    }
+                }
             }
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (updateInfo.apkDownloadUrl != null) {
+                if (updateInfo.apkDownloadUrl != null && !isDownloading) {
                     TextButton(
                         onClick = {
                             runCatching { uriHandler.openUri(updateInfo.releasePageUrl) }
@@ -605,7 +760,10 @@ fun UpdateAvailableDialog(
                         Text("GitHub")
                     }
                 }
-                TextButton(onClick = onDismiss) {
+                TextButton(
+                    onClick = onDismiss,
+                    enabled = !isDownloading
+                ) {
                     Text("Later")
                 }
             }
@@ -813,6 +971,149 @@ fun SemesterNameDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+fun ExportTranscriptPdfDialog(
+    user: UserProfile,
+    defaultSnapshot: DefaultSnapshot?,
+    isExporting: Boolean,
+    onDownloadPdf: () -> Unit,
+    onSharePdf: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val semesters = defaultSnapshot?.semesters.orEmpty()
+    if (defaultSnapshot == null || semesters.isEmpty()) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.PictureAsPdf,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(
+                    text = "No Default Transcript Saved",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "Tap \"Save as Default\" on the Tracker tab first to lock your baseline result, then you can download or share it as a PDF transcript."
+                )
+            },
+            confirmButton = {
+                Button(onClick = onDismiss) {
+                    Text("Got it")
+                }
+            }
+        )
+        return
+    }
+
+    val summary = remember(semesters) { CgpaCalculator.calculateAcademicSummary(semesters) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isExporting) onDismiss() },
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.PictureAsPdf,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = "Default Transcript (PDF)",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = user.userName.ifBlank { "Student" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "ID: ${user.studentId.ifBlank { "N/A" }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Default CGPA: ${CgpaCalculator.formatGpa(summary.cgpa)}  •  ${summary.completedSemesters} sem  •  ${CgpaCalculator.formatCredit(summary.totalCredits)} cr",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = onDownloadPdf,
+                    enabled = !isExporting,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isExporting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Preparing PDF...")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Download PDF")
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onSharePdf,
+                    enabled = !isExporting,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Share PDF")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isExporting
+            ) {
+                Text("Close")
             }
         }
     )

@@ -18,11 +18,13 @@ import com.cgpatracker.app.domain.model.AcademicData
 import com.cgpatracker.app.domain.model.AcademicSummary
 import com.cgpatracker.app.domain.model.Course
 import com.cgpatracker.app.domain.model.DefaultSnapshot
+import com.cgpatracker.app.domain.model.GoalPlannerState
 import com.cgpatracker.app.domain.model.ProgressCourse
 import com.cgpatracker.app.domain.model.ProgressSemester
 import com.cgpatracker.app.domain.model.Semester
 import com.cgpatracker.app.domain.model.ThemeMode
 import com.cgpatracker.app.domain.model.UserProfile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,7 +57,11 @@ data class MainUiState(
     val isCheckingForUpdate: Boolean = false,
     val updateCheckFeedback: String? = null,
     val updateCheckFeedbackIsError: Boolean = false,
-    val availableUpdate: AppUpdateInfo? = null
+    val availableUpdate: AppUpdateInfo? = null,
+    val isDownloadingUpdate: Boolean = false,
+    val updateDownloadProgress: Int? = null,
+    val downloadedUpdateApkPath: String? = null,
+    val updateDownloadError: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -70,7 +76,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         observeThemeMode()
         restoreUserSession()
-        checkForUpdates(silent = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            AppUpdateChecker.cleanupCachedUpdates(getApplication())
+        }
     }
 
     private fun observeThemeMode() {
@@ -83,13 +91,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun restoreUserSession() {
         viewModelScope.launch {
-            val user = repository.restoreSession()
-            if (user != null) {
-                val academicData = repository.loadAcademicData(user.uid)
-                applyAcademicData(user = user, data = academicData, initializing = false)
+            val cachedUser = repository.restoreSessionFast()
+            if (cachedUser != null) {
+                val localData = repository.loadLocalAcademicData(cachedUser.uid)
+                applyAcademicData(user = cachedUser, data = localData, initializing = false)
+
+                // Sync remote profile & academic data silently in background without blocking startup
+                viewModelScope.launch {
+                    val refreshed = repository.refreshSessionFromRemote(cachedUser)
+                    if (refreshed != null && (refreshed.first != cachedUser || refreshed.second != localData)) {
+                        applyAcademicData(user = refreshed.first, data = refreshed.second, initializing = false)
+                    }
+                }
+            } else if (repository.hasRemoteAuthSession()) {
+                val user = repository.restoreSession()
+                if (user != null) {
+                    val academicData = repository.loadAcademicData(user.uid)
+                    applyAcademicData(user = user, data = academicData, initializing = false)
+                } else {
+                    _uiState.update { it.copy(isInitializing = false, currentUser = null) }
+                }
             } else {
                 _uiState.update { it.copy(isInitializing = false, currentUser = null) }
             }
+            checkForUpdatesIfDailyDue()
         }
     }
 
@@ -99,16 +124,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun checkForUpdatesIfDailyDue() {
+        viewModelScope.launch {
+            val lastChecked = repository.getLastUpdateCheckMillis()
+            val now = System.currentTimeMillis()
+            if (!AppUpdateChecker.isDailyUpdateCheckDue(lastChecked, now)) {
+                return@launch
+            }
+            repository.setLastUpdateCheckMillis(now)
+            val result = AppUpdateChecker.checkLatestRelease()
+            if (result is UpdateCheckResult.UpdateAvailable) {
+                _uiState.update { it.copy(availableUpdate = result.info) }
+            }
+        }
+    }
+
     fun checkForUpdates(silent: Boolean = false) {
         if (_uiState.value.isCheckingForUpdate) return
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isCheckingForUpdate = true,
-                    updateCheckFeedback = if (silent) it.updateCheckFeedback else null,
-                    updateCheckFeedbackIsError = false
-                )
+            if (!silent) {
+                _uiState.update {
+                    it.copy(
+                        isCheckingForUpdate = true,
+                        updateCheckFeedback = null,
+                        updateCheckFeedbackIsError = false
+                    )
+                }
             }
+            repository.setLastUpdateCheckMillis(System.currentTimeMillis())
             when (val result = AppUpdateChecker.checkLatestRelease()) {
                 is UpdateCheckResult.UpdateAvailable -> {
                     _uiState.update {
@@ -157,7 +200,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissAvailableUpdate() {
-        _uiState.update { it.copy(availableUpdate = null) }
+        if (_uiState.value.isDownloadingUpdate) return
+        _uiState.update {
+            it.copy(
+                availableUpdate = null,
+                updateDownloadProgress = null,
+                downloadedUpdateApkPath = null,
+                updateDownloadError = null
+            )
+        }
+    }
+
+    fun startInAppUpdateDownload() {
+        val state = _uiState.value
+        val update = state.availableUpdate ?: return
+        val url = update.apkDownloadUrl ?: return
+        if (state.isDownloadingUpdate) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isDownloadingUpdate = true,
+                    updateDownloadProgress = null,
+                    downloadedUpdateApkPath = null,
+                    updateDownloadError = null
+                )
+            }
+            val result = AppUpdateChecker.downloadUpdateApk(
+                context = getApplication(),
+                downloadUrl = url,
+                tagName = update.tagName
+            ) { progressPct ->
+                _uiState.update { it.copy(updateDownloadProgress = progressPct) }
+            }
+            result.onSuccess { file ->
+                _uiState.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        updateDownloadProgress = 100,
+                        downloadedUpdateApkPath = file.absolutePath,
+                        updateDownloadError = null
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        updateDownloadProgress = null,
+                        updateDownloadError = err.localizedMessage ?: "Download failed. Please try again."
+                    )
+                }
+            }
+        }
     }
 
     fun clearAuthError() {
@@ -338,21 +432,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             semesters = state.semesters,
             savedAtMillis = System.currentTimeMillis()
         )
-        val newData = AcademicData(
-            semesters = state.semesters,
-            defaultSnapshot = snapshot,
-            progressSemesters = state.progressSemesters
-        )
+        var nextData = AcademicData()
         _uiState.update { current ->
-            val next = current.copy(
-                defaultSnapshot = snapshot,
-                customSelectedRetakeIds = null,
-                statusMessage = "Saved current results as default baseline"
+            val next = recomputeGoalState(
+                current.copy(
+                    defaultSnapshot = snapshot,
+                    statusMessage = "Saved current results as default baseline"
+                )
             )
-            recomputeGoalState(next)
+            nextData = currentAcademicData(next)
+            next
         }
         viewModelScope.launch {
-            repository.saveAcademicData(uid, newData)
+            repository.saveAcademicData(uid, nextData)
         }
     }
 
@@ -361,22 +453,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val uid = state.currentUser?.uid ?: return
         val snapshot = state.defaultSnapshot ?: return
         val restored = snapshot.semesters.sortedBy { it.orderIndex }
-        val newData = AcademicData(
-            semesters = restored,
-            defaultSnapshot = snapshot,
-            progressSemesters = state.progressSemesters
-        )
+        var nextData = AcademicData()
         _uiState.update { current ->
-            val next = current.copy(
-                semesters = restored,
-                summary = CgpaCalculator.calculateAcademicSummary(restored),
-                customSelectedRetakeIds = null,
-                statusMessage = "Restored semesters to saved default"
+            val next = recomputeGoalState(
+                current.copy(
+                    semesters = restored,
+                    summary = CgpaCalculator.calculateAcademicSummary(restored),
+                    statusMessage = "Restored semesters to saved default"
+                )
             )
-            recomputeGoalState(next)
+            nextData = currentAcademicData(next)
+            next
         }
         viewModelScope.launch {
-            repository.saveAcademicData(uid, newData)
+            repository.saveAcademicData(uid, nextData)
         }
     }
 
@@ -385,13 +475,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         remainingSemesters: String = _uiState.value.remainingSemestersInput,
         remainingCredits: String = _uiState.value.remainingCreditsInput
     ) {
-        _uiState.update {
-            it.copy(
+        val uid = _uiState.value.currentUser?.uid
+        var nextData = AcademicData()
+        _uiState.update { current ->
+            val updated = current.copy(
                 targetCgpaInput = targetCgpa,
                 remainingSemestersInput = remainingSemesters,
                 remainingCreditsInput = remainingCredits,
                 goalInputError = null
             )
+            val next = recomputeGoalState(updated)
+            nextData = currentAcademicData(next)
+            next
+        }
+        if (uid != null) {
+            viewModelScope.launch {
+                repository.saveAcademicDataLocalOnly(uid, nextData)
+            }
         }
     }
 
@@ -418,8 +518,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        val uid = state.currentUser?.uid
+        var nextData = AcademicData()
         _uiState.update { current ->
-            recomputeGoalState(current.copy(goalInputError = null, customSelectedRetakeIds = null))
+            val next = recomputeGoalState(current.copy(goalInputError = null))
+            nextData = currentAcademicData(next)
+            next
+        }
+        if (uid != null) {
+            viewModelScope.launch {
+                repository.saveAcademicData(uid, nextData)
+            }
         }
     }
 
@@ -432,14 +541,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             baseSet.add(courseId)
         }
+        val uid = state.currentUser?.uid
+        var nextData = AcademicData()
         _uiState.update { current ->
-            recomputeGoalState(current.copy(customSelectedRetakeIds = baseSet))
+            val next = recomputeGoalState(current.copy(customSelectedRetakeIds = baseSet))
+            nextData = currentAcademicData(next)
+            next
+        }
+        if (uid != null) {
+            viewModelScope.launch {
+                repository.saveAcademicData(uid, nextData)
+            }
         }
     }
 
     fun resetRetakesToRecommended() {
+        val uid = _uiState.value.currentUser?.uid
+        var nextData = AcademicData()
         _uiState.update { current ->
-            recomputeGoalState(current.copy(customSelectedRetakeIds = null))
+            val next = recomputeGoalState(current.copy(customSelectedRetakeIds = null))
+            nextData = currentAcademicData(next)
+            next
+        }
+        if (uid != null) {
+            viewModelScope.launch {
+                repository.saveAcademicData(uid, nextData)
+            }
         }
     }
 
@@ -501,19 +628,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val orderedTopFirst = newList.sortedByDescending { it.orderIndex }
         val state = _uiState.value
         val uid = state.currentUser?.uid ?: return
-        val newData = AcademicData(
-            semesters = state.semesters,
-            defaultSnapshot = state.defaultSnapshot,
-            progressSemesters = orderedTopFirst
-        )
+        var nextData = AcademicData()
         _uiState.update {
-            it.copy(
+            val next = it.copy(
                 progressSemesters = orderedTopFirst,
                 statusMessage = message ?: it.statusMessage
             )
+            nextData = currentAcademicData(next)
+            next
         }
         viewModelScope.launch {
-            repository.saveAcademicData(uid, newData)
+            repository.saveAcademicData(uid, nextData)
         }
     }
 
@@ -521,21 +646,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ordered = newSemesters.sortedBy { it.orderIndex }
         val state = _uiState.value
         val uid = state.currentUser?.uid ?: return
-        val newData = AcademicData(
-            semesters = ordered,
-            defaultSnapshot = state.defaultSnapshot,
-            progressSemesters = state.progressSemesters
-        )
+        var nextData = AcademicData()
         _uiState.update { current ->
-            val next = current.copy(
-                semesters = ordered,
-                summary = CgpaCalculator.calculateAcademicSummary(ordered),
-                statusMessage = message
+            val next = recomputeGoalState(
+                current.copy(
+                    semesters = ordered,
+                    summary = CgpaCalculator.calculateAcademicSummary(ordered),
+                    statusMessage = message
+                )
             )
-            recomputeGoalState(next)
+            nextData = currentAcademicData(next)
+            next
         }
         viewModelScope.launch {
-            val synced = repository.saveAcademicData(uid, newData)
+            val synced = repository.saveAcademicData(uid, nextData)
             if (!synced && repository.isFirebaseConfigured) {
                 _uiState.update {
                     it.copy(statusMessage = "$message (saved locally; cloud sync pending)")
@@ -544,6 +668,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun currentAcademicData(state: MainUiState): AcademicData = AcademicData(
+        semesters = state.semesters,
+        defaultSnapshot = state.defaultSnapshot,
+        progressSemesters = state.progressSemesters,
+        goalPlannerState = GoalPlannerState(
+            targetCgpaInput = state.targetCgpaInput,
+            remainingSemestersInput = state.remainingSemestersInput,
+            remainingCreditsInput = state.remainingCreditsInput,
+            customSelectedRetakeIds = state.customSelectedRetakeIds?.toList()
+        )
+    )
+
     private fun applyAcademicData(
         user: UserProfile,
         data: AcademicData,
@@ -551,6 +687,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val ordered = data.semesters.sortedBy { it.orderIndex }
         val orderedProgress = data.progressSemesters.sortedByDescending { it.orderIndex }
+        val savedGoal = data.goalPlannerState
         _uiState.update { current ->
             val next = current.copy(
                 isInitializing = initializing,
@@ -561,7 +698,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 defaultSnapshot = data.defaultSnapshot,
                 progressSemesters = orderedProgress,
                 summary = CgpaCalculator.calculateAcademicSummary(ordered),
-                customSelectedRetakeIds = null
+                targetCgpaInput = savedGoal?.targetCgpaInput ?: current.targetCgpaInput,
+                remainingSemestersInput = savedGoal?.remainingSemestersInput ?: current.remainingSemestersInput,
+                remainingCreditsInput = savedGoal?.remainingCreditsInput ?: current.remainingCreditsInput,
+                customSelectedRetakeIds = savedGoal?.customSelectedRetakeIds?.toSet(),
+                goalInputError = null
             )
             recomputeGoalState(next)
         }

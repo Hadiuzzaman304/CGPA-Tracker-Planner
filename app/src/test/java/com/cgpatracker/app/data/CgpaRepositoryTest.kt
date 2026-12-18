@@ -24,6 +24,7 @@ private class InMemoryPreferencesStorage : PreferencesStorage {
     private var activeUser: UserProfile? = null
     private val accounts = mutableMapOf<String, LocalAccountRecord>()
     private val academicByUid = mutableMapOf<String, AcademicData>()
+    private var lastUpdateCheckMillis: Long = 0L
 
     override val themeModeFlow: Flow<ThemeMode> = themeFlow
 
@@ -48,6 +49,12 @@ private class InMemoryPreferencesStorage : PreferencesStorage {
 
     override suspend fun saveAcademicData(uid: String, data: AcademicData) {
         academicByUid[uid] = data
+    }
+
+    override suspend fun getLastUpdateCheckMillis(): Long = lastUpdateCheckMillis
+
+    override suspend fun setLastUpdateCheckMillis(timestampMillis: Long) {
+        lastUpdateCheckMillis = timestampMillis
     }
 }
 
@@ -302,6 +309,7 @@ class CgpaRepositoryTest {
 
         // Remains logged in while authenticated (even if network temporarily drops)
         remote.isAvailable = false
+        assertNotNull(offlineRepo.restoreSessionFast())
         assertNotNull(offlineRepo.restoreSession())
 
         // Fresh uncached device cannot log in with Student ID without authenticating via Email first
