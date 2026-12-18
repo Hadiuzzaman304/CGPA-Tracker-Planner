@@ -88,7 +88,13 @@ fun WelcomeAuthScreen(
     onSignUp: (universityName: String, userName: String, email: String, studentId: String, password: String) -> Unit,
     onSendPasswordReset: (identifier: String) -> Unit,
     onClearResetState: () -> Unit,
-    onClearError: () -> Unit
+    onClearError: () -> Unit,
+    appVersion: String,
+    isCheckingUpdate: Boolean,
+    updateFeedback: String?,
+    updateFeedbackIsError: Boolean,
+    onCheckForUpdates: () -> Unit,
+    onClearUpdateFeedback: () -> Unit
 ) {
     var isSignUpMode by remember { mutableStateOf(false) }
     var showDeveloperDialog by remember { mutableStateOf(false) }
@@ -462,7 +468,17 @@ fun WelcomeAuthScreen(
     }
 
     if (showDeveloperDialog) {
-        DeveloperInfoDialog(onDismiss = { showDeveloperDialog = false })
+        DeveloperInfoDialog(
+            currentVersion = appVersion,
+            isCheckingUpdate = isCheckingUpdate,
+            updateFeedback = updateFeedback,
+            updateFeedbackIsError = updateFeedbackIsError,
+            onCheckForUpdates = onCheckForUpdates,
+            onDismiss = {
+                onClearUpdateFeedback()
+                showDeveloperDialog = false
+            }
+        )
     }
 
     if (showForgotPasswordDialog) {

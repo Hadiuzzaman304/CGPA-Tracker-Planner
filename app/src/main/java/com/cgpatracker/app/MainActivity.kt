@@ -19,6 +19,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.cgpatracker.app.ui.MainViewModel
 import com.cgpatracker.app.ui.components.ThemeSelectorDialog
+import com.cgpatracker.app.ui.components.UpdateAvailableDialog
 import com.cgpatracker.app.ui.screens.MainDashboardScreen
 import com.cgpatracker.app.ui.screens.WelcomeAuthScreen
 import com.cgpatracker.app.ui.theme.CgpaTrackerTheme
@@ -59,7 +60,13 @@ class MainActivity : ComponentActivity() {
                             onSignUp = viewModel::signUp,
                             onSendPasswordReset = viewModel::sendPasswordReset,
                             onClearResetState = viewModel::clearResetState,
-                            onClearError = viewModel::clearAuthError
+                            onClearError = viewModel::clearAuthError,
+                            appVersion = uiState.appVersion,
+                            isCheckingUpdate = uiState.isCheckingForUpdate,
+                            updateFeedback = uiState.updateCheckFeedback,
+                            updateFeedbackIsError = uiState.updateCheckFeedbackIsError,
+                            onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
+                            onClearUpdateFeedback = viewModel::clearUpdateFeedback
                         )
                     }
                     else -> {
@@ -83,7 +90,9 @@ class MainActivity : ComponentActivity() {
                             onUpdateProgressSemester = viewModel::updateProgressSemester,
                             onDeleteProgressSemester = viewModel::deleteProgressSemester,
                             onUpdateProgressCourse = viewModel::updateProgressCourse,
-                            onDeleteProgressCourse = viewModel::deleteProgressCourse
+                            onDeleteProgressCourse = viewModel::deleteProgressCourse,
+                            onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
+                            onClearUpdateFeedback = viewModel::clearUpdateFeedback
                         )
                     }
                 }
@@ -93,6 +102,13 @@ class MainActivity : ComponentActivity() {
                         currentMode = uiState.themeMode,
                         onSelect = viewModel::setThemeMode,
                         onDismiss = { showThemeDialog = false }
+                    )
+                }
+
+                uiState.availableUpdate?.let { updateInfo ->
+                    UpdateAvailableDialog(
+                        updateInfo = updateInfo,
+                        onDismiss = viewModel::dismissAvailableUpdate
                     )
                 }
             }

@@ -86,7 +86,9 @@ fun MainDashboardScreen(
     onUpdateProgressSemester: (ProgressSemester) -> Unit,
     onDeleteProgressSemester: (semesterId: String) -> Unit,
     onUpdateProgressCourse: (semesterId: String, course: ProgressCourse) -> Unit,
-    onDeleteProgressCourse: (semesterId: String, courseId: String) -> Unit
+    onDeleteProgressCourse: (semesterId: String, courseId: String) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onClearUpdateFeedback: () -> Unit
 ) {
     val user = uiState.currentUser ?: return
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -271,7 +273,17 @@ fun MainDashboardScreen(
     }
 
     if (showDeveloperDialog) {
-        DeveloperInfoDialog(onDismiss = { showDeveloperDialog = false })
+        DeveloperInfoDialog(
+            currentVersion = uiState.appVersion,
+            isCheckingUpdate = uiState.isCheckingForUpdate,
+            updateFeedback = uiState.updateCheckFeedback,
+            updateFeedbackIsError = uiState.updateCheckFeedbackIsError,
+            onCheckForUpdates = onCheckForUpdates,
+            onDismiss = {
+                onClearUpdateFeedback()
+                showDeveloperDialog = false
+            }
+        )
     }
 }
 

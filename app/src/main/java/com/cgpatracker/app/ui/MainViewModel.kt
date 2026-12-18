@@ -3,10 +3,14 @@ package com.cgpatracker.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.cgpatracker.app.BuildConfig
 import com.cgpatracker.app.CgpaTrackerApp
+import com.cgpatracker.app.data.AppUpdateChecker
+import com.cgpatracker.app.data.AppUpdateInfo
 import com.cgpatracker.app.data.AuthOutcome
 import com.cgpatracker.app.data.CgpaRepository
 import com.cgpatracker.app.data.ResetPasswordOutcome
+import com.cgpatracker.app.data.UpdateCheckResult
 import com.cgpatracker.app.domain.logic.CgpaCalculator
 import com.cgpatracker.app.domain.logic.GoalPlanResult
 import com.cgpatracker.app.domain.logic.GoalPlannerEngine
@@ -46,7 +50,12 @@ data class MainUiState(
     val remainingCreditsInput: String = "27",
     val customSelectedRetakeIds: Set<String>? = null,
     val goalPlanResult: GoalPlanResult? = null,
-    val goalInputError: String? = null
+    val goalInputError: String? = null,
+    val appVersion: String = BuildConfig.VERSION_NAME,
+    val isCheckingForUpdate: Boolean = false,
+    val updateCheckFeedback: String? = null,
+    val updateCheckFeedbackIsError: Boolean = false,
+    val availableUpdate: AppUpdateInfo? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -61,6 +70,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         observeThemeMode()
         restoreUserSession()
+        checkForUpdates(silent = true)
     }
 
     private fun observeThemeMode() {
@@ -87,6 +97,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.setThemeMode(mode)
         }
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_uiState.value.isCheckingForUpdate) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isCheckingForUpdate = true,
+                    updateCheckFeedback = if (silent) it.updateCheckFeedback else null,
+                    updateCheckFeedbackIsError = false
+                )
+            }
+            when (val result = AppUpdateChecker.checkLatestRelease()) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingForUpdate = false,
+                            availableUpdate = result.info,
+                            updateCheckFeedback = if (silent) {
+                                it.updateCheckFeedback
+                            } else {
+                                "Update v${result.info.latestVersion} is available."
+                            },
+                            updateCheckFeedbackIsError = false
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingForUpdate = false,
+                            updateCheckFeedback = if (silent) {
+                                it.updateCheckFeedback
+                            } else {
+                                "You are on the latest version (v${result.currentVersion})."
+                            },
+                            updateCheckFeedbackIsError = false
+                        )
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingForUpdate = false,
+                            updateCheckFeedback = if (silent) it.updateCheckFeedback else result.message,
+                            updateCheckFeedbackIsError = !silent
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearUpdateFeedback() {
+        _uiState.update {
+            it.copy(updateCheckFeedback = null, updateCheckFeedbackIsError = false)
+        }
+    }
+
+    fun dismissAvailableUpdate() {
+        _uiState.update { it.copy(availableUpdate = null) }
     }
 
     fun clearAuthError() {

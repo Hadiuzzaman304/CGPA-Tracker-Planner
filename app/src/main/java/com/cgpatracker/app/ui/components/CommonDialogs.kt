@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -28,9 +30,11 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.SettingsBrightness
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -63,6 +67,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.cgpatracker.app.R
+import com.cgpatracker.app.data.AppUpdateInfo
 import com.cgpatracker.app.domain.logic.CgpaCalculator
 import com.cgpatracker.app.domain.model.Course
 import com.cgpatracker.app.domain.model.ThemeMode
@@ -346,6 +351,11 @@ fun AccountProfileDialog(
 
 @Composable
 fun DeveloperInfoDialog(
+    currentVersion: String,
+    isCheckingUpdate: Boolean,
+    updateFeedback: String?,
+    updateFeedbackIsError: Boolean,
+    onCheckForUpdates: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val uriHandler = LocalUriHandler.current
@@ -413,6 +423,13 @@ fun DeveloperInfoDialog(
                     textAlign = TextAlign.Center
                 )
 
+                Text(
+                    text = "App Version v$currentVersion",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
                 Surface(
                     onClick = {
                         clipboard.setText(AnnotatedString("t.me/hadiuzzamanome"))
@@ -460,11 +477,137 @@ fun DeveloperInfoDialog(
                         )
                     }
                 }
+
+                OutlinedButton(
+                    onClick = onCheckForUpdates,
+                    enabled = !isCheckingUpdate,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isCheckingUpdate) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Checking GitHub...")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Check for Updates")
+                    }
+                }
+
+                if (!updateFeedback.isNullOrBlank()) {
+                    Text(
+                        text = updateFeedback,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (updateFeedbackIsError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         },
         confirmButton = {
             Button(onClick = onDismiss) {
                 Text("Done")
+            }
+        }
+    )
+}
+
+@Composable
+fun UpdateAvailableDialog(
+    updateInfo: AppUpdateInfo,
+    onDismiss: () -> Unit
+) {
+    val uriHandler = LocalUriHandler.current
+    val downloadTarget = updateInfo.apkDownloadUrl ?: updateInfo.releasePageUrl
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.SystemUpdate,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(30.dp)
+            )
+        },
+        title = {
+            Text(
+                text = "Update Available",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        text = "v${updateInfo.currentVersion}  ->  v${updateInfo.latestVersion}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+
+                Text(
+                    text = updateInfo.releaseTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Text(
+                    text = updateInfo.releaseNotes.ifBlank {
+                        "A newer release of CGPA Tracker & Planner is available on GitHub."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    runCatching { uriHandler.openUri(downloadTarget) }
+                    onDismiss()
+                }
+            ) {
+                Text(if (updateInfo.apkDownloadUrl != null) "Download APK" else "Open Release")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (updateInfo.apkDownloadUrl != null) {
+                    TextButton(
+                        onClick = {
+                            runCatching { uriHandler.openUri(updateInfo.releasePageUrl) }
+                        }
+                    ) {
+                        Text("GitHub")
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Later")
+                }
             }
         }
     )
