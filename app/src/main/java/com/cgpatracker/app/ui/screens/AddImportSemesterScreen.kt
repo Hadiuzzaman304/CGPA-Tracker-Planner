@@ -125,12 +125,12 @@ fun AddImportSemesterScreen(
                     Tab(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        text = { Text("Manual Entry") }
+                        text = { Text("Import JSON") }
                     )
                     Tab(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        text = { Text("Import JSON") }
+                        text = { Text("Manual Entry") }
                     )
                 }
             }
@@ -150,7 +150,7 @@ fun AddImportSemesterScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    if (selectedTab == 0) {
+                    if (selectedTab == 1) {
                         Column {
                             Text(
                                 text = "Preview SGPA: ${CgpaCalculator.formatGpa(draftSummary.sgpa)}",
@@ -206,7 +206,7 @@ fun AddImportSemesterScreen(
             }
         }
     ) { innerPadding ->
-        if (selectedTab == 0) {
+        if (selectedTab == 1) {
             InlineSemesterEditorList(
                 contentPadding = innerPadding,
                 semesterName = semesterName,
