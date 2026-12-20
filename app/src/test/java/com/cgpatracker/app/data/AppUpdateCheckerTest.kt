@@ -82,4 +82,30 @@ class AppUpdateCheckerTest {
         assertEquals("CGPA-Tracker-Planner-v1.0_beta.apk", AppUpdateChecker.buildUpdateFileName("v1.0/beta"))
         assertEquals("CGPA-Tracker-Planner-latest.apk", AppUpdateChecker.buildUpdateFileName("   "))
     }
+
+    @Test
+    fun `web fallback helpers extract release tag and apk url accurately`() {
+        assertEquals(
+            "v1.0.4",
+            AppUpdateChecker.extractTagFromRedirectUrl(
+                "https://github.com/Hadiuzzaman304/CGPA-Tracker-Planner/releases/tag/v1.0.4?ref=latest"
+            )
+        )
+        assertEquals(
+            null,
+            AppUpdateChecker.extractTagFromRedirectUrl(
+                "https://github.com/Hadiuzzaman304/CGPA-Tracker-Planner/releases"
+            )
+        )
+
+        val html = """
+            <a href="/Hadiuzzaman304/CGPA-Tracker-Planner/releases/download/v1.0.4/CGPA-Tracker-Planner.apk" rel="nofollow">
+                CGPA-Tracker-Planner.apk
+            </a>
+        """.trimIndent()
+        assertEquals(
+            "https://github.com/Hadiuzzaman304/CGPA-Tracker-Planner/releases/download/v1.0.4/CGPA-Tracker-Planner.apk",
+            AppUpdateChecker.extractApkUrlFromExpandedAssets(html)
+        )
+    }
 }

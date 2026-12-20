@@ -527,6 +527,21 @@ fun DeveloperInfoDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+
+                TextButton(
+                    onClick = {
+                        runCatching { uriHandler.openUri(AppUpdateChecker.LATEST_RELEASE_WEB_URL) }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Manual Download (GitHub)")
+                }
             }
         },
         confirmButton = {

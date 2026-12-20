@@ -58,6 +58,7 @@ object AppUpdateChecker {
         "https://api.github.com/repos/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases/latest"
     const val RELEASES_PAGE_URL =
         "https://github.com/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases"
+    const val LATEST_RELEASE_WEB_URL = "$RELEASES_PAGE_URL/latest"
     const val DAILY_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
 
     fun isDailyUpdateCheckDue(
@@ -86,22 +87,127 @@ object AppUpdateChecker {
             }
 
             val code = connection.responseCode
-            when {
-                code == HttpURLConnection.HTTP_OK -> {
+            when (code) {
+                HttpURLConnection.HTTP_OK -> {
                     val body = connection.inputStream.bufferedReader().use { it.readText() }
                     parseReleaseResponse(body, currentVersion)
                 }
-                code == HttpURLConnection.HTTP_NOT_FOUND -> {
+                HttpURLConnection.HTTP_NOT_FOUND -> {
                     UpdateCheckResult.UpToDate(normalizeVersion(currentVersion))
                 }
                 else -> {
-                    UpdateCheckResult.Error("Unable to check for updates right now (HTTP $code).")
+                    // Fallback to GitHub web redirect when API hits rate limits (HTTP 403/429) or transient blocks
+                    checkLatestReleaseViaWeb(currentVersion, fallbackErrorCode = code)
                 }
             }
         } catch (_: Exception) {
-            UpdateCheckResult.Error("No internet connection or GitHub is unreachable.")
+            checkLatestReleaseViaWeb(currentVersion, fallbackErrorCode = null)
         } finally {
             connection?.disconnect()
+        }
+    }
+
+    private fun checkLatestReleaseViaWeb(
+        currentVersion: String,
+        fallbackErrorCode: Int?
+    ): UpdateCheckResult {
+        var redirectConn: HttpURLConnection? = null
+        try {
+            redirectConn = (URL(LATEST_RELEASE_WEB_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                setRequestProperty("User-Agent", "$GITHUB_REPO_NAME-Android/$currentVersion")
+            }
+            val code = redirectConn.responseCode
+            if (code in 300..399) {
+                val location = redirectConn.getHeaderField("Location").orEmpty()
+                val tagName = extractTagFromRedirectUrl(location)
+                    ?: return UpdateCheckResult.UpToDate(normalizeVersion(currentVersion))
+                val normalizedRemote = normalizeVersion(tagName)
+                val normalizedCurrent = normalizeVersion(currentVersion)
+
+                if (!isNewerVersion(remoteVersion = normalizedRemote, currentVersion = normalizedCurrent)) {
+                    return UpdateCheckResult.UpToDate(normalizedCurrent)
+                }
+
+                val apkUrl = fetchExpandedAssetsApkUrl(tagName, currentVersion)
+                    ?: "$RELEASES_PAGE_URL/download/$tagName/CGPA-Tracker-Planner.apk"
+
+                return UpdateCheckResult.UpdateAvailable(
+                    AppUpdateInfo(
+                        currentVersion = normalizedCurrent,
+                        latestVersion = normalizedRemote,
+                        tagName = tagName,
+                        releaseTitle = "CGPA Tracker & Planner $tagName",
+                        releaseNotes = "Update $tagName is available on GitHub.",
+                        releasePageUrl = "$RELEASES_PAGE_URL/tag/$tagName",
+                        apkDownloadUrl = apkUrl
+                    )
+                )
+            }
+            if (code == HttpURLConnection.HTTP_OK || code == HttpURLConnection.HTTP_NOT_FOUND) {
+                return UpdateCheckResult.UpToDate(normalizeVersion(currentVersion))
+            }
+            val reportedCode = fallbackErrorCode ?: code
+            return UpdateCheckResult.Error("Unable to check for updates right now (HTTP $reportedCode).")
+        } catch (_: Exception) {
+            return if (fallbackErrorCode != null) {
+                UpdateCheckResult.Error("Unable to check for updates right now (HTTP $fallbackErrorCode).")
+            } else {
+                UpdateCheckResult.Error("No internet connection or GitHub is unreachable.")
+            }
+        } finally {
+            redirectConn?.disconnect()
+        }
+    }
+
+    private fun fetchExpandedAssetsApkUrl(tagName: String, currentVersion: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = "$RELEASES_PAGE_URL/expanded_assets/$tagName"
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                setRequestProperty("User-Agent", "$GITHUB_REPO_NAME-Android/$currentVersion")
+            }
+            if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+                val html = conn.inputStream.bufferedReader().use { it.readText() }
+                extractApkUrlFromExpandedAssets(html)
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    internal fun extractTagFromRedirectUrl(location: String): String? {
+        val marker = "/releases/tag/"
+        val idx = location.indexOf(marker)
+        if (idx == -1) return null
+        val tag = location.substring(idx + marker.length)
+            .substringBefore('?')
+            .substringBefore('#')
+            .trim()
+        return tag.takeIf { it.isNotEmpty() }
+    }
+
+    internal fun extractApkUrlFromExpandedAssets(html: String): String? {
+        val match = Regex(
+            """href=["']([^"']*?/releases/download/[^"']+\.apk)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html) ?: return null
+        val href = match.groupValues.getOrNull(1)?.trim().orEmpty()
+        if (href.isBlank()) return null
+        return when {
+            href.startsWith("https://") -> href
+            href.startsWith("/") -> "https://github.com$href"
+            else -> null
         }
     }
 
